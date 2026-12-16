@@ -7,6 +7,7 @@
 #include "Options.h"
 #include "Version.h"
 using namespace brd;
+std::string packStatus();
 
 void SetupImGuiStyle() {
 	// Hazy Dark style by kaitabuchi314 from ImThemes
@@ -95,7 +96,9 @@ void SetupImGuiStyle() {
 	style.Colors[ImGuiCol_NavWindowingHighlight] = ImVec4(1.0f, 1.0f, 1.0f, 0.7f);
 	style.Colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0.8f, 0.8f, 0.8f, 0.2f);
 	style.Colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.8f, 0.8f, 0.8f, 0.35f);
+#ifdef ImGuiCol_CheckboxSelectedBg
 	style.Colors[ImGuiCol_CheckboxSelectedBg] = ImVec4(0.13725491f, 0.17254902f, 0.22745098f, 0.54f);
+#endif
 }
 
 void initializeImGui(bool isDx12) {
@@ -109,14 +112,18 @@ void initializeImGui(bool isDx12) {
 	SetupImGuiStyle();
 
 	HRSRC hResource = FindResource(Global::hModule, MAKEINTRESOURCE(101), "TTF");
-	HGLOBAL hMemory = LoadResource(Global::hModule, hResource);
-	void* pFontData = LockResource(hMemory);
-	DWORD fileSize = SizeofResource(Global::hModule, hResource);
-
-	ImFontConfig fontConfig;
-	fontConfig.FontDataOwnedByAtlas = false;
-
-	io.FontDefault = io.Fonts->AddFontFromMemoryTTF(pFontData, fileSize, 24.0f, &fontConfig);
+	if (hResource) {
+		HGLOBAL hMemory = LoadResource(Global::hModule, hResource);
+		if (hMemory) {
+			void* pFontData = LockResource(hMemory);
+			DWORD fileSize = SizeofResource(Global::hModule, hResource);
+			if (pFontData && fileSize > 0) {
+				ImFontConfig fontConfig;
+				fontConfig.FontDataOwnedByAtlas = false;
+				io.FontDefault = io.Fonts->AddFontFromMemoryTTF(pFontData, fileSize, 24.0f, &fontConfig);
+			}
+		}
+	}
 
 	io.IniFilename = nullptr;
 	// io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
@@ -135,7 +142,6 @@ void updateImGui() {
 	static bool showDemo = false;
 	static bool showModuleManager = false;
 	static bool showCredits = false;
-	static bool showRayTracingDebugger = false;
 	static bool showDeferGUI = false;
 
 	bool resetLayout = false;
@@ -161,9 +167,6 @@ void updateImGui() {
 					if (ImGui::MenuItem("Open Module Manager")) {
 						showModuleManager = true;
 						moduleManagerRequestFocus = true;
-					}
-					if (ImGui::MenuItem("Open RayTracing Debugger")) {
-						showRayTracingDebugger = true;
 					}
 					if (ImGui::MenuItem("Open Deferred Shading Debugger")) {
 						showDeferGUI = true;
@@ -201,7 +204,7 @@ void updateImGui() {
 				ImGui::EndMenuBar();
 			}
 
-			ImGui::Text("BetterRenderDragon %s", BetterRDVersion);
+			ImGui::Text("BetterRenderDragon %s", BetterRDVersion); ImGui::Text("Pack: %s",packStatus().c_str());
 			ImGui::NewLine();
 
 			if (Options::performanceEnabled && ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -223,7 +226,7 @@ void updateImGui() {
 				if (!Options::vanilla2DeferredAvailable)
 					ImGui::BeginDisabled();
 				ImGui::Indent();
-				ImGui::Checkbox("Force Enable Vibrant Visuals", Options::forceEnableVibrantVisuals.ptr());
+				ImGui::TextUnformatted("Vibrant Visuals: Ajustes > Video");
 				// ImGui::Checkbox("Disable RTX (Restart Required)", Options::disableRendererContextD3D12RTX.ptr());
 				ImGui::Unindent();
 				if (!Options::vanilla2DeferredAvailable)
@@ -232,7 +235,7 @@ void updateImGui() {
 
 			if (Options::materialBinLoaderEnabled && ImGui::CollapsingHeader("MaterialBinLoader", ImGuiTreeNodeFlags_DefaultOpen)) {
 				ImGui::Indent();
-				ImGui::Checkbox("Load Shaders from Resource Pack",
+				ImGui::Checkbox("Use resource pack shaders (restart)",
 								Options::redirectShaders.ptr());
 				if (Options::reloadShadersAvailable) {
 					bool disable = Options::reloadShaders;
@@ -269,7 +272,7 @@ void updateImGui() {
 				ImGui::SameLine();
 				ImGui::Text("Current: %s", ImGui::GetKeyName(static_cast<ImGuiKey>(Options::uiKey.get())));
 
-				if (ImGui::Button(IsChangingIsChangingReloadShadersKey == false ? "Set Reload Shaders Key" : "Cancel")) {
+				if (Options::reloadShadersAvailable) { if (ImGui::Button(IsChangingIsChangingReloadShadersKey == false ? "Set Reload Shaders Key" : "Cancel")) {
 					IsChangingIsChangingReloadShadersKey = !IsChangingIsChangingReloadShadersKey;
 				}
 				if (IsChangingIsChangingReloadShadersKey) {
@@ -286,7 +289,7 @@ void updateImGui() {
 					}
 				}
 				ImGui::SameLine();
-				ImGui::Text("Current: %s", ImGui::GetKeyName(static_cast<ImGuiKey>(Options::reloadShadersKey.get())));
+				ImGui::Text("Current: %s", ImGui::GetKeyName(static_cast<ImGuiKey>(Options::reloadShadersKey.get()))); }
 				ImGui::Unindent();
 			}
 
@@ -336,10 +339,6 @@ void updateImGui() {
 				}
 			}
 			ImGui::End();
-		}
-
-		if (showRayTracingDebugger) {
-			DrawRayTracingDebugWindow(&showRayTracingDebugger);
 		}
 
 		if (showDeferGUI) {
@@ -398,7 +397,7 @@ void updateKeys() {
 
 	bool toggleImGui = false;
 	if (isValidImGuiKey(Options::uiKey.get())) {
-		toggleImGui = ImGui::IsKeyPressed(static_cast<ImGuiKey>(Options::uiKey.get())) && !JustChangedKey;
+		toggleImGui = ImGui::IsKeyPressed(static_cast<ImGuiKey>(Options::uiKey.get()), false) && !JustChangedKey;
 	}
 	if (!toggleImGui)
 		JustChangedKey = false;
@@ -412,3 +411,7 @@ void updateKeys() {
 			Options::reloadShaders = true;
 		}
 }
+
+
+
+

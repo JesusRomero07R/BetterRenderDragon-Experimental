@@ -21,7 +21,7 @@ namespace Options {
 Option<bool> showImGui = true;
 Option<bool> performanceEnabled = true;
 Option<bool> settingsEnabled = true;
-bool vanilla2DeferredAvailable = true;
+bool vanilla2DeferredAvailable = false;
 bool newVideoSettingsAvailable = false;
 Option<bool> graphicsEnabled = true;
 Option<bool> disableRendererContextD3D12RTX = false;
