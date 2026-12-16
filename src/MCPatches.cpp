@@ -70,47 +70,20 @@ inline uintptr_t FindSig(const std::string &moduleName,
 
 void initMCPatches() {
 
-  // Deferred rendering no longer requires RendererContextD3D12RTX
-  // since 1.19.80, so it can be disabled for better performance
-  // bgfx::d3d12rtx::RendererContextD3D12RTX::init
-  // if (brd::Options::graphicsEnabled &&
-  //     brd::Options::disableRendererContextD3D12RTX) {
-  //   if (auto ptr = FindSignature("83 BF ? 02 00 00 65 ? ? ? ? ? ? ? ? ? ? ? ? "
-  //                                "? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? "
-  //                                "? ? ? ? ? ? ? ? ? ? ? ? ? ? ? 02 00 00 65");
-  //       ptr) {
-  //     // 1.20.30.21 preview
-  //     ScopedVP(ptr, 59, PAGE_READWRITE);
-  //     ptr[6] = 0x7F;
-  //     ptr[58] = 0x7F;
-  //   } else {
-  //     printf("Failed to patch bgfx::d3d12rtx::RendererContextD3D12RTX::init\n");
-  //   }
-  // }
-
   // Bypass VendorID check to support some Intel GPUs
   // bgfx::d3d12::RendererContextD3D12::init
-  if (auto ptr = FindSignature("81 BE ? ? ? ? ? ? ? ? 75 ? 48 C7 45" /*"81 BF ?? ?? 00 00 86 80 00 00"*/); ptr) {
-    // 1.19.40
-    ScopedVP(ptr, 10, PAGE_READWRITE);
-    ptr[6] = 0;
-    ptr[7] = 0;
-  } else if (ptr = FindSignature("81 BE ?? ?? 00 00 86 80 00 00"); ptr) {
-    // 1.20.0.23 preview
-    ScopedVP(ptr, 10, PAGE_READWRITE);
-    ptr[6] = 0;
-    ptr[7] = 0;
+  if (auto ptr = FindSignature("81 BE ? ? ? ? 86 80 00 00"); ptr) {
+    if (ptr[6] == 0x86 && ptr[7] == 0x80) {
+      ScopedVP(ptr, 10, PAGE_READWRITE);
+      ptr[6] = 0;
+      ptr[7] = 0;
+      Logger::log("Patched VendorID check");
+    }
   } else {
     Logger::log("Failed to patch bgfx::d3d12::RendererContextD3D12::init");
   }
 
   // Fix rendering issues on some NVIDIA GPUs
-  // dragon::bgfximpl::toSamplerFlags
-  if (auto ptr = FindSignature("0D ? ? ? ? 80 79 ? ? 0F 44 C2"); ptr) {
-    // 1.26.20
-    ScopedVP(ptr, 13, PAGE_READWRITE);
-    ptr[4] = 0;
-  } else {
-    Logger::log("Failed to patch dragon::bgfximpl::toSamplerFlags");
-  }
+  // dragon::bgfximpl::toSamplerFlags (disabled to prevent code page corruption on 1.26+)
+  Logger::log("Skipped toSamplerFlags patch");
 }

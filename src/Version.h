@@ -1,3 +1,6 @@
 #pragma once
+#define BetterRDVersion "26.71-packs-r6"
 
-#define BetterRDVersion "v1.7.5"
+
+
+

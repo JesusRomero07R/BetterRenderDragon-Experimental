@@ -1,216 +1,216 @@
-
-#include "Core/Math/Vec4.h"
-#include "mc/client/RenderDragon/Materials/MaterialResourceManager.h"
-#include "mc/client/Renderdragon/Materials/MaterialUniformName.h"
-#include "mc/client/Renderdragon/Materials/ShaderCodePlatform.h"
-#include "mc/client/Renderdragon/Rendering/LightingModels.h"
-#include "mc/client/bgfx/bgfx.h"
-#include "mc/client/dragon/framerenderer/DeferredShadingParameters.h"
-#include "mc/deps/core/resource/ResourceLocation.h"
-#include <codecvt>
-#include <cstdio>
-
-#if defined(_WIN32)
+#include <windows.h>
+#include <MinHook.h>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <atomic>
+#include <mutex>
+#include <nlohmann/json.hpp>
 #include "gui/Options.h"
-#endif
-#include "MinHook.h"
 #include "api/Logger.h"
-#include "api/memory/HookAPI.hpp"
-#include <iostream>
-
-void *resourcePackManager;
-
-bgfx::RayTracingFeatureConfiguration *gRayTracingFeatureConfiguration = nullptr;
-
+#include "mc/client/dragon/framerenderer/DeferredShadingParameters.h"
 dragon::framerenderer::DeferredShadingParameters *gDeferredParams = nullptr;
+namespace fs=std::filesystem;
+using json=nlohmann::json;
+namespace {
+fs::path root,vanilla;
+using Table=std::map<std::wstring,fs::path>;
+std::atomic<std::shared_ptr<const Table>> current;
+bool follow=false;
+fs::path users;
+json globals=json::array();
 
-typedef bool (*PFN_ResourcePackManager_load)(void *This,
-                                             const ResourceLocation &location,
-                                             std::string &resourceStream);
-PFN_ResourcePackManager_load ResourcePackManager_load;
-
-DeclareHook(readFile, std::string*, void *This, void *retstr,
-            Core::PathView *path) {
-  std::string *result = original(This, retstr, path);
-  if (brd::Options::materialBinLoaderEnabled && brd::Options::redirectShaders &&
-      resourcePackManager) {
-    const std::string p = path->getUtf8CString();
-    if (p.find("data/renderer/materials/") != std::string::npos &&
-        strncmp(p.c_str() + p.size() - 13, ".material.bin", 13) == 0) {
-
-      std::string binPath =
-          "renderer/materials/" + p.substr(p.find_last_of('/') + 1);
-      ResourceLocation location(binPath);
-      std::string out;
-      // Logger::log("ResourcePackManager::load path=%s", binPath.c_str());
-
-      bool success =
-          ResourcePackManager_load(resourcePackManager, location, out);
-
-      if (success && !out.empty()) {
-        result->assign(out);
-        Logger::log("Loaded %s", binPath.c_str());
-      }
-      // Logger::log("ResourcePackManager::load ret=%d", success);
+std::atomic<unsigned> hits{0};
+decltype(&CreateFileW) openW=nullptr;
+json readJson(const fs::path &p){
+ std::ifstream f(p); if(!f) return nullptr;
+ return json::parse(f,nullptr,false,true);
+}
+bool simple(std::string s){return !s.empty() && s!="." && s!=".." && s.find_first_of("/\\:")==std::string::npos;}
+std::atomic<std::shared_ptr<const std::string>> displayName;
+void selectPacks(json list){
+ std::string names;
+ Table materials;
+ auto packs=users/L"Shared/games/com.mojang/resource_packs";
+ if(!list.is_array())list=json::array();
+ if(follow)for(auto &g:globals)list.push_back(g);
+ for(auto &item:list){
+  if(!item.is_object())continue;
+  auto uuid=item.value("pack_id",""); auto sub=item.value("subpack","default");
+  if(uuid.empty())continue;
+  for(auto &dir:fs::directory_iterator(packs)){
+   auto m=readJson(dir.path()/L"manifest.json");
+   if(!m.is_object() || !m.contains("header") || !m["header"].is_object() || m["header"].value("uuid","")!=uuid)continue;
+   auto add=[&](fs::path folder){
+    if(!fs::is_directory(folder))return;
+    for(auto &e:fs::directory_iterator(folder)){
+     auto name=e.path().filename().wstring();
+     if(!name.ends_with(L".material.bin")||!e.is_regular_file()||e.is_symlink()||!fs::is_regular_file(vanilla/name))continue;
+     if(!e.file_size()||e.file_size()>67108864)continue;
+     materials.try_emplace(name,e.path());
     }
-  }
-  return result;
-}
-
-DeclareHook(clientInstance_Update, __int64, void *This,
-            unsigned __int8 isInitFinished) {
-  using func_t = void *(*)(void *);
-  static uintptr_t adrr = FindSignatures(
-      // ClientInstance::getResourcePackManager
-      // 1.26.30
-      "48 8B 89 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? 48 8B 15 ? ? ? ? 48 FF E2 CC CC CC CC CC 48 8B 89 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? 48 8B 15 ? ? ? ? 48 FF E2 CC CC CC CC CC 56 48 83 EC ? 48 89 D6 48 8B 89 ? ? ? ? 48 8B 01",
-      // 1.26.20
-      "48 8B 89 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? 48 8B 15 ? ? ? ? 48 FF E2 CC CC CC CC CC 48 8B 89 ? ? ? ? 48 8B 01 48 8B 80 ? ? ? ? 48 8B 15 ? ? ? ? 48 FF E2 CC CC CC CC CC 56 48 83 EC ? 48 89 D6 48 8B 89 ? ? ? ? 48 8B 01",
-      // 1.21.120
-      "48 8B ? ? ? ? ? 48 8B ? 48 8B ? ? ? ? ? 48 FF ? ? ? ? ? CC CC CC CC CC "
-      "CC CC CC"
-      " 48 8B ? ? ? ? ? 48 8B ? 48 8B ? ? ? ? ? 48 FF ? ? ? ? ? CC CC CC CC CC "
-      "CC CC CC"
-      " 40 ? 48 83 EC ? 48 8B ? ? ? ? ? 48 8B ? 48 8B ? 48 8B ? ? ? ? ? FF 15 "
-      "? ? ? ?"
-      " 48 8B ? 48 83 C4 ? 5B C3 CC CC CC CC CC CC CC 48 83 EC");
-
-  if (adrr && !resourcePackManager) {
-    auto func = reinterpret_cast<func_t>(adrr);
-    if (func) {
-      resourcePackManager = func(This);
-      auto vptr = *reinterpret_cast<void***>(resourcePackManager);
-      ResourcePackManager_load = reinterpret_cast<PFN_ResourcePackManager_load>(vptr[3]);
+   };
+   auto before=materials.size(); if(simple(sub))add(dir.path()/L"subpacks"/fs::u8path(sub)/L"renderer/materials");
+   add(dir.path()/L"renderer/materials");
+   if(materials.size()>before && uuid=="9356440a-acc1-49d9-99f9-516ff2df4453"){
+    for(auto rel:{L"atmospheric_weather.json",L"average_luminance.json",L"tone_mapping.json",
+                  L"platform_config/pc/reflection_configuration.pc.json"}){
+     auto src=dir.path()/L"renderer"/rel;
+     auto dst=(vanilla.parent_path()/rel).lexically_normal();
+     if(fs::is_regular_file(dst)&&fs::is_regular_file(src)&&!fs::is_symlink(src)
+        &&fs::file_size(src)<1048576 && readJson(src).is_object()){
+      materials.try_emplace(dst.wstring(),src);
+      Logger::log("Mirai config ready: %s",src.filename().string().c_str());
+     }
     }
+   }
+   if(materials.size()>before){
+    auto name=m["header"].value("name","");
+    for(size_t pos=0;(pos=name.find("\xC2\xA7",pos))!=std::string::npos;)name.erase(pos,3);
+    if(!names.empty())names+=" + ";
+    names+=name;
+   }
+   Logger::log("Pack %s (%s) %s",uuid.c_str(),sub.c_str(),m["header"].value("name","").c_str());
+   break;
   }
+ }
 
-  return original(This, isInitFinished);
+ Logger::log("Pack files: %u",(unsigned)materials.size());
+ displayName.store(std::make_shared<const std::string>(names.empty()?"Vanilla":names)); current.store(std::make_shared<const Table>(std::move(materials)));
+}
+void scan(){
+ wchar_t exe[32768]={}; GetModuleFileNameW(nullptr,exe,32768);
+ root=fs::path(exe).parent_path();
+ vanilla=(root/L"data/renderer/materials").lexically_normal();
+ users=root/L"Minecraft Bedrock/Users";
+ auto packs=users/L"Shared/games/com.mojang/resource_packs";
+ auto choice=readJson(root/L"mods/BetterRenderDragon/selection.json");
+ std::string mode=choice.is_object()?choice.value("mode","auto"):"auto";
+ if(mode=="off")return;
+ follow=mode=="auto";
+ json list=json::array();
+ if(mode=="pack")list.push_back(choice);
+ else {
+  fs::file_time_type newest=fs::file_time_type::min();
+  auto consider=[&](fs::path path,fs::path stamp){
+   if(!fs::exists(stamp))return;
+   auto t=fs::last_write_time(stamp);
+   if(t>newest){newest=t;list=readJson(path);}
+  };
+  for(auto &u:fs::directory_iterator(users)){
+   auto mc=u.path()/L"games/com.mojang";
+   auto worlds=mc/L"minecraftWorlds";
+   if(mode=="auto" && fs::is_directory(worlds))for(auto &w:fs::directory_iterator(worlds)){
+    consider(w.path()/L"world_resource_packs.json",w.path()/L"level.dat");
+    consider(w.path()/L"world_resource_packs.json",w.path()/L"world_resource_packs.json");
+   }
+   for(auto path:{mc/L"minecraftpe/global_resource_packs.json",mc/L"global_resource_packs.json",u.path()/L"global_resource_packs.json"})
+    if(fs::is_regular_file(path)){auto g=readJson(path);if(g.is_array())globals=g;consider(path,path);}
+  }
+ }
+
+ if(follow && list==globals)list=json::array();
+ selectPacks(list);
+}
+std::mutex selectionLock;
+fs::path selectedWorld;
+fs::file_time_type selectedTime=fs::file_time_type::min();
+void updateWorld(const fs::path &hint={}){
+ std::lock_guard<std::mutex> lock(selectionLock);
+ fs::file_time_type latest=fs::file_time_type::min();
+ fs::path chosen;
+ std::error_code ec;
+ for(auto &user:fs::directory_iterator(users,ec)){
+  auto worlds=user.path()/L"games/com.mojang/minecraftWorlds";
+  for(auto &w:fs::directory_iterator(worlds,ec)){
+   auto stamp=fs::last_write_time(w.path()/L"level.dat",ec);
+   if(!ec && stamp>latest){latest=stamp;chosen=w.path();}
+  }
+ }
+ if(!hint.empty() && hint.parent_path().filename()==L"minecraftWorlds"){
+  for(auto &u:fs::directory_iterator(users,ec)){
+   auto dir=u.path()/L"games/com.mojang/minecraftWorlds"/hint.filename();
+   auto t=fs::last_write_time(dir/L"level.dat",ec);
+   if(!ec && dir.filename()!=L".." && dir.filename()!=L"."){
+    chosen=dir;
+    latest=t;
+    break;
+   }
+  }
+ }
+ if(chosen.empty())return;
+ auto file=chosen/L"world_resource_packs.json";
+ auto updated=fs::last_write_time(file,ec);
+ if(!ec && updated>latest)latest=updated;
+ static ULONGLONG pinnedUntil=0;
+ if(!hint.empty() && chosen.filename()==hint.filename())pinnedUntil=GetTickCount64()+5000;
+ if(hint.empty() && GetTickCount64()<pinnedUntil && !selectedWorld.empty())return;
+ if(chosen==selectedWorld && selectedTime==latest)return;
+ auto list=readJson(file);
+ if(list.is_discarded())return;
+ Logger::log("level.dat world %s",chosen.filename().string().c_str());
+ selectPacks(list);
+ selectedWorld=chosen;
+ selectedTime=latest;
+ hits.store(0);
+}
+HANDLE WINAPI readMaterial(LPCWSTR path,DWORD access,DWORD share,LPSECURITY_ATTRIBUTES sec,DWORD disp,DWORD flags,HANDLE tmpl){
+ static thread_local bool checking=false;
+ if(!checking && follow && path){
+  std::wstring_view v(path);
+  if(v.ends_with(L"CURRENT") || v.ends_with(L"level.dat_new") || v.ends_with(L"world_resource_packs.json")){
+   checking=true;
+   try{
+    fs::path f(path);
+    auto w=f.parent_path();
+    if(w.filename()==L"db")w=w.parent_path();
+    if(w.parent_path().filename()==L"minecraftWorlds"){
+     Logger::log("World event %s %s",w.filename().string().c_str(),f.filename().string().c_str());
+     if(f.filename()!=L"world_resource_packs.json")updateWorld(w);
+    }
+   }catch(...){}
+   checking=false;
+  }
+ }
+ std::wstring_view request(path?path:L"");
+ bool config=request.ends_with(L"atmospheric_weather.json")||request.ends_with(L"average_luminance.json")
+             ||request.ends_with(L"tone_mapping.json")||request.ends_with(L"reflection_configuration.pc.json");
+ if(!checking && path && disp==OPEN_EXISTING && !(access&(GENERIC_WRITE|DELETE|FILE_WRITE_DATA|FILE_APPEND_DATA)) && !(flags&FILE_FLAG_DELETE_ON_CLOSE) && (config||request.ends_with(L".material.bin"))){
+  checking=true;
+  try{
+   auto p=fs::absolute(path).lexically_normal();
+   if(follow && !_wcsicmp(p.parent_path().c_str(),vanilla.c_str()))updateWorld();
+   auto table=current.load();
+   auto it=table->find(config?p.wstring():p.filename().wstring());
+   if(it!=table->end() && (config||!_wcsicmp(p.parent_path().c_str(),vanilla.c_str()))){
+    auto h=openW(it->second.c_str(),access,share,sec,disp,flags,tmpl);
+    if(h!=INVALID_HANDLE_VALUE){
+     if(config)Logger::log("Mirai config opened: %s",p.filename().string().c_str());
+     if(hits.fetch_add(1)<64)Logger::log("Loaded %s / %s",it->second.parent_path().parent_path().parent_path().filename().string().c_str(),it->second.filename().string().c_str());
+     checking=false; return h;
+    }
+   }
+  }catch(...){}
+  checking=false;
+ }
+ return openW(path,access,share,sec,disp,flags,tmpl);
+}
+}
+void initMCHooks(){
+ brd::Options::reloadShadersAvailable=false;
+ if(!brd::Options::materialBinLoaderEnabled||!brd::Options::redirectShaders)return;
+ try{scan();}catch(...){Logger::log("Pack scan failed");return;}
+ if(!current.load())return;
+ auto status=MH_CreateHook(&CreateFileW,(void*)&readMaterial,(void**)&openW);
+ if(status==MH_OK) status=MH_EnableHook(&CreateFileW);
+ Logger::log("Material reader: %d",int(status));
 }
 
-using dragon::materials::MaterialResourceManager;
 
-typedef void (*PFN_mce_framebuilder_BgfxFrameBuilder_discardFrame)(
-    uintptr_t This, bool waitForPreviousFrame);
-typedef void (*PFN_dragon_materials_BgfxFrameBuilder_reloadMaterial)(
-    uintptr_t This);
 
-PFN_mce_framebuilder_BgfxFrameBuilder_discardFrame discardFrame = nullptr;
-PFN_dragon_materials_BgfxFrameBuilder_reloadMaterial reloadMaterial = nullptr;
-
-// mce::framebuilder::BgfxFrameBuilder::endFrame
-DeclareHook(mce_framebuilder_BgfxFrameBuilder_endFrame, void, uintptr_t This,
-            uintptr_t frameBuilderContext) {
-  if (brd::Options::reloadShadersAvailable && brd::Options::reloadShaders) {
-    brd::Options::reloadShaders = false;
-    reloadMaterial(This);
-  }
-  original(This, frameBuilderContext);
-}
-
-// 50/51 1.26
-DeclareHook(HOOK1, bool, int64_t a1) {
-  if (brd::Options::forceEnableVibrantVisuals) {
-    *(bool *)(a1 + 48) = 1;
-    *(bool *)(a1 + 49) = 1;
-    *(bool *)(a1 + 50) = 1;
-    *(bool *)(a1 + 51) = 0;
-    *(bool *)(a1 + 52) = 1;
-    return true;
-  }
-  return original(a1);
-}
-
-// RayTracingFeatureConfiguration
-DeclareHook(RayTracingResourcesConstructor, void,
-            bgfx::RayTracingFeatureConfiguration *_this, bool rtxOn,
-            void *dlssOptions, void *screenResolution, float renderScale,
-            void *onResolutionChangedCallback, void *debugModeInfo) {
-  gRayTracingFeatureConfiguration = _this;
-
-  original(_this, rtxOn, dlssOptions, screenResolution, renderScale,
-           onResolutionChangedCallback, debugModeInfo);
-}
-
-DeclareHook(RayTracingResourcesConstrucstor, void, void *_this) {
-  original(_this);
-  if (!gDeferredParams) {
-    gDeferredParams =
-        (dragon::framerenderer::DeferredShadingParameters *)((int64_t)_this +
-                                                             176);
-  }
-}
-
-void initMCHooks() {
-
-  reloadMaterial =
-      (PFN_dragon_materials_BgfxFrameBuilder_reloadMaterial)FindSignatures(
-          // 1.26.20
-          "C6 81 ? ? ? ? ? C3 CC CC CC CC CC CC CC CC 55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 0F 29 75",
-          // 1.21.130
-          "C6 81 ? ? ? ? ? C3 CC CC CC CC CC CC CC CC 48 83 EC 28 48 8B 41 "
-          "? 4C 8D 05 ? ? ? ? 48 8D 15 ? ? ? ? 48 8D 4C 24 ? 4C 8B 48 ? 49 "
-          "81 C1 08 03 00 00 E8 ? ? ? ? B8 01 00 00 00 48 83 C4 28 C3", );
-  if (!reloadMaterial) {
-    Logger::log("reloadMaterial not found");
-  }
-
-  TrySigHook(clientInstance_Update,
-             // 1.26.30
-             "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 48 C7 85 ? ? ? ? ? ? ? ? 89 D3 48 89 CE 48 8B 01",
-             // 1.26.20
-             "55 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 48 C7 85 ? ? ? ? ? ? ? ? 89 D3 48 89 CE 48 8B 01",
-             // 1.26.10
-             "48 89 5C 24 ? 48 89 74 24 ? 48 89 7C 24 ? 55 41 56 41 57 48 8D "
-             "AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 "
-             "85 ? ? ? ? 44 0F B6 FA",
-             // 1.21.111
-             "48 89 5C 24 ? 48 89 74 24 ? 55 57 41 54 41 56 41 57 48 8D AC 24 "
-             "? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 48 33 C4 48 89 85 ? ? "
-             "? ? 44 0F B6 FA 48 8B F9 33 DB");
-
-  TrySigHook(readFile,
-             // 1.26.30
-             "55 41 57 41 56 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 48 C7 85 ? ? ? ? ? ? ? ? 48 89 D6 41 0F 10 00",
-             // 1.26.20
-             "55 56 48 83 EC ? 48 8D 6C 24 ? 48 C7 45 ? ? ? ? ? 48 89 D6 48 8D 4D ? 4C 89 45 ? 4C 89 C2 E8 ? ? ? ? 48 8D 55 ? 48 89 F1 E8 ? ? ? ? 48 8B 4D ? E8 ? ? ? ? 48 89 F0 48 83 C4 ? 5E 5D C3 66 66 2E 0F 1F 84 00 ? ? ? ? 48 89 54 24 ? 55 56 48 83 EC ? 48 8D 6A ? 48 8B 4D ? E8 ? ? ? ? 90 48 83 C4 ? 5E 5D C3 55 56",
-             // 1.26.0
-             "40 53 48 83 EC ? 41 0F 10 00 48 8B DA 48 8D 54 24 ? 48 8B CB 0F "
-             "11 44 24 ? E8 ? ? ? ? 48 8B C3 48 83 C4 ? 5B C3 CC CC CC CC CC "
-             "CC CC CC 48 89 5C 24");
-  TrySigHook(mce_framebuilder_BgfxFrameBuilder_endFrame,
-             // 1.26.30
-             "55 41 57 41 56 41 55 41 54 56 57 53 B8 ? ? ? ? E8 ? ? ? ? 48 29 C4 48 8D AC 24 ? ? ? ? 44 0F 29 8D ? ? ? ? 44 0F 29 85 ? ? ? ? 0F 29 BD ? ? ? ? 0F 29 B5 ? ? ? ? 48 C7 85 ? ? ? ? ? ? ? ? 48 89 95 ? ? ? ? 48 89 8D",
-             // 1.26.20
-             "55 41 57 41 56 41 55 41 54 56 57 53 B8 ? ? ? ? E8 ? ? ? ? 48 29 C4 48 8D AC 24 ? ? ? ? 66 44 0F 29 95",
-             // 1.26.10
-             "48 89 5C 24 ? 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ? ? ? "
-             "? B8 ? ? ? ? E8 ? ? ? ? 48 2B E0 0F 29 B4 24 ? ? ? ? 0F 29 BC 24 "
-             "? ? ? ? 44 0F 29 84 24 ? ? ? ? 44 0F 29 8C 24 ? ? ? ? 48 8B 05",
-             // 1.26.0
-             "48 89 5C 24 ? 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ? ? ? "
-             "? B8 A0 1D 00 00",
-             // 1.21.130
-             "48 89 5C 24 ? 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ? ? ? "
-             "? B8 20 1D 00 00",
-             // 1.21.120
-             "48 89 5C 24 ? 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ? ? ? "
-             "? B8 10 1D 00 00");
-  TrySigHook(HOOK1,
-             // 1.26.20
-             "80 79 ? ? 74 ? 31 C0 C3 0F B6 41 ? C3 CC CC 88 51",
-             // 1.21.100
-             "80 79 ? ? 75 ? 80 79 ? ? 74 ? B0 01 C3 32 C0 C3 CC CC CC CC CC "
-             "CC CC CC CC CC CC CC CC CC 88 51 ? C3");
-  TrySigHook(RayTracingResourcesConstructor,
-             // 1.26.20
-             "55 41 56 56 57 53 48 83 EC ? 48 8D 6C 24 ? 0F 29 75 ? 48 C7 45 ? ? ? ? ? 4C 89 CF 89 D3",
-             // 1.21.100
-             "48 89 5C 24 ? 48 89 6C 24 ? 56 57 41 56 48 83 EC 50 0F 29 74 24 "
-             "? 48 8B 05 ? ? ? ? 48 33 C4 48 89 44 24 ? 4D 8B F1");
-  TrySigHook(RayTracingResourcesConstrucstor,
-             // 1.26.20
-             // TODO
-             // 1.21.100
-             "48 89 5C 24 ? 48 89 74 24 ? 48 89 4C 24 ? 57 48 83 EC 20 48 8B "
-             "F9 33 F6 48 89 31 48 89 71 ? C7 41");
+std::string packStatus(){
+ auto n=displayName.load();
+ auto t=current.load();
+ if(!n || !t)return "Disabled";
+ return *n+" ("+std::to_string(t->size())+" files)";
 }

@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <thread>
+#include <filesystem>
 
 #include "Global.h"
 #include "imgui.h"
@@ -22,13 +23,18 @@
 void initMCHooks();
 
 void init() {
-  std::filesystem::remove(Global::GetBRDRaomingPath() + "\\logs.txt");
+  std::string brdPath = Global::GetBRDRaomingPath();
+  if (!brdPath.empty()) {
+    std::error_code ec;
+    std::filesystem::remove(brdPath + "\\logs.txt", ec);
+  }
+
   Logger::log("BetterRenderDragon %s", BetterRDVersion);
   brd::Options::init();
   brd::Options::load();
 
   MH_Initialize();
-  initMCPatches();
+  // GPU patches disabled for 26.71.
   initMCHooks();
   std::this_thread::sleep_for(std::chrono::seconds(1));
   initImGuiHooks();
