@@ -35,10 +35,19 @@ ret _Hook_##name::_hook(__VA_ARGS__)
 
 inline std::vector<uintptr_t> installedHooks;
 
-inline void HookFunction(void* oldFunc, void** outOldFunc, void* newFunc) {
-    MH_CreateHook(oldFunc, newFunc, outOldFunc);
-    MH_EnableHook(oldFunc);
+inline bool HookFunction(void* oldFunc, void** outOldFunc, void* newFunc) {
+    MH_STATUS status = MH_CreateHook(oldFunc, newFunc, outOldFunc);
+    if (status != MH_OK && status != MH_ERROR_ALREADY_CREATED) {
+        Logger::log("MH_CreateHook failed: status %d", status);
+        return false;
+    }
+    status = MH_EnableHook(oldFunc);
+    if (status != MH_OK && status != MH_ERROR_ENABLED) {
+        Logger::log("MH_EnableHook failed: status %d", status);
+        return false;
+    }
     installedHooks.emplace_back(reinterpret_cast<uintptr_t>(oldFunc));
+    return true;
 }
 
 inline void UnhookAllFunctions() {
@@ -102,7 +111,10 @@ inline bool SigHook(const std::string& name, const std::initializer_list<std::st
         return false;
     }
 
-    HookFunction((void*)ptr, outOldFunc, newFunc);
+    if (!HookFunction((void*)ptr, outOldFunc, newFunc)) {
+        Logger::log("Failed to hook %s (HookFunction failed)", name.c_str());
+        return false;
+    }
     Logger::log("Hooked %s", name.c_str());
 
     return true;
