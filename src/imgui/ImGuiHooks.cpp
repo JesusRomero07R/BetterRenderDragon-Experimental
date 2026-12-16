@@ -60,6 +60,9 @@ void resetD3DState() {
 }
 
 HRESULT presentHook(IDXGISwapChain3 *pSwapChain, UINT SyncInterval, UINT Flags) {
+    // Disable VSync / FPS limiter completely
+    SyncInterval = 0;
+
     if (!g_d3d11Device) {
         winrt::com_ptr<ID3D12Device> d3d12Device{};
         if (SUCCEEDED(pSwapChain->GetDevice(IID_PPV_ARGS(d3d12Device.put())))) {
@@ -170,7 +173,7 @@ safetyhook::InlineHook executeCommandListsHookImpl{};
 void executeCommandListsHook(ID3D12CommandQueue *queue, UINT NumCommandLists,
                              ID3D12CommandList *const *ppCommandLists) {
 
-    if (!g_d3d12CommandQueue) {
+    if (!g_d3d12CommandQueue && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
         g_d3d12CommandQueue.copy_from(queue);
         Logger::log("Got Command Queue");
     }
@@ -196,13 +199,16 @@ HRESULT resizeBuffers1Hook(IDXGISwapChain *swapChain, UINT bufferCount, UINT wid
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
-LONG_PTR wndProcO;
+LONG_PTR wndProcO = 0;
 LRESULT wndProcHook(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
 
     if (ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam))
         return true;
 
-    return CallWindowProc(reinterpret_cast<WNDPROC>(wndProcO), hWnd, uMsg, wParam, lParam);
+    if (wndProcO) {
+        return CallWindowProc(reinterpret_cast<WNDPROC>(wndProcO), hWnd, uMsg, wParam, lParam);
+    }
+    return DefWindowProc(hWnd, uMsg, wParam, lParam);
 };
 
 DeclareHook(Mouse,void, void *a1, void *a2, void *a3, void *a4) {
@@ -212,20 +218,32 @@ DeclareHook(Mouse,void, void *a1, void *a2, void *a3, void *a4) {
       return;
     }
   }
-  return original(a1, a2, a3, a4);
+  if (_Hook_Mouse::_original) {
+    return original(a1, a2, a3, a4);
+  }
 }
 
 void initImGuiHooks() {
+    for(int i=0; i<160; ++i){
+        if(GetModuleHandleW(L"d3d12.dll") && FindWindowA("Bedrock","Minecraft"))break;
+        Sleep(50);
+    }
     window = FindWindowA("Bedrock", "Minecraft");
+    if (!window) {
+        window = FindWindowW(L"ApplicationFrameWindow", L"Minecraft");
+    }
+    if (!window) {
+        window = GetActiveWindow();
+    }
 
     if (!window) {
         Logger::log("Failed to get window");
+    } else {
+        wndProcO = SetWindowLongPtrA(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&wndProcHook));
+        Logger::log("Hooked WndProc");
     }
 
-    wndProcO = SetWindowLongPtrA(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&wndProcHook));
-    Logger::log("Hooked WndProc");
-
-    if (kiero::init(kiero::RenderType::Auto) == kiero::Status::Success) {
+    if (kiero::init(GetModuleHandleW(L"d3d12.dll") ? kiero::RenderType::D3D12 : kiero::RenderType::D3D11) == kiero::Status::Success) {
         auto renderType = kiero::getRenderType();
 
         if (renderType == kiero::RenderType::D3D12) {
@@ -249,14 +267,5 @@ void initImGuiHooks() {
         Logger::log("Failed to initialize Kiero");
     }
 
-    TrySigHook(Mouse,
-        // 1.26.30
-        "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC ? ? ? ? 48 8D AC 24 ? ? ? ? 44 0F 29 BD ? ? ? ? 44 0F 29 B5 ? ? ? ? 44 0F 29 AD ? ? ? ? 44 0F 29 A5 ? ? ? ? 44 0F 29 9D ? ? ? ? 44 0F 29 95 ? ? ? ? 44 0F 29 8D ? ? ? ? 44 0F 29 85 ? ? ? ? 0F 29 BD ? ? ? ? 0F 29 B5 ? ? ? ? 48 C7 85 ? ? ? ? ? ? ? ? 48 89 CE 8B 05",
-        // 1.26.20
-        "55 41 57 41 56 41 55 41 54 56 57 53 48 83 EC ? 48 8D 6C 24 ? 48 C7 45 ? ? ? ? ? 44 89 CE 4C 89 C3 49 89 D6",
-        // 1.26.10
-        "4C 8B DC 53 55 56 57 41 54 41 56 41 57 48 81 EC ? ? ? ? 45 0F B7 E1",
-        // 1.21.130
-        "4C 8B ? 49 89 ? ? 49 89 ? ? 56 57 41 ? 48 81 EC ? ? ? ? 41 0F ? ? 45 0F"
-    );
+
 }
