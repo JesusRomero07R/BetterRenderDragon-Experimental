@@ -24,6 +24,7 @@ void Logger::log(const char* format, ...) {
 
     std::ofstream file(path, std::ios::app);
     if (file.is_open()) {
-        file << buffer << std::endl;
+        file << GetTickCount64() << " ms | " << buffer << std::endl;
     }
 }
+
