@@ -124,29 +124,33 @@ bool Options::load() {
     return false;
   }
 
-  if (data.contains("showImGui"))
-    showImGui = data["showImGui"];
-  if (data.contains("uiKey"))
-    uiKey = data["uiKey"];
-  if (data.contains("reloadShadersKey"))
-    reloadShadersKey = data["reloadShadersKey"];
-  if (data.contains("performanceEnabled"))
-    performanceEnabled = data["performanceEnabled"];
-  if (data.contains("graphicsEnabled"))
-    graphicsEnabled = data["graphicsEnabled"];
-  if (data.contains("settingsEnabled"))
-    settingsEnabled = data["settingsEnabled"];
-  if (data.contains("disableRendererContextD3D12RTX"))
-    disableRendererContextD3D12RTX = data["disableRendererContextD3D12RTX"];
-  if (data.contains("materialBinLoaderEnabled"))
-    materialBinLoaderEnabled = data["materialBinLoaderEnabled"];
-  if (data.contains("redirectShaders"))
-    redirectShaders = data["redirectShaders"];
-  if (data.contains("forceEnableVibrantVisuals"))
-    forceEnableVibrantVisuals = data["forceEnableVibrantVisuals"];
-  if (data.contains("fontSize"))
-    fontSize = data["fontSize"];
-
+  if (!data.is_object()) return false;
+  auto loadBool = [&](const char *key, Option<bool> &option) {
+    auto it = data.find(key);
+    if (it != data.end() && it->is_boolean()) option = it->get<bool>();
+  };
+  loadBool("showImGui", showImGui);
+  loadBool("performanceEnabled", performanceEnabled);
+  loadBool("graphicsEnabled", graphicsEnabled);
+  loadBool("settingsEnabled", settingsEnabled);
+  loadBool("disableRendererContextD3D12RTX", disableRendererContextD3D12RTX);
+  loadBool("materialBinLoaderEnabled", materialBinLoaderEnabled);
+  loadBool("redirectShaders", redirectShaders);
+  loadBool("forceEnableVibrantVisuals", forceEnableVibrantVisuals);
+  auto loadKey = [&](const char *key, Option<int> &option, bool optional) {
+    auto it = data.find(key);
+    if (it == data.end() || !it->is_number_integer()) return;
+    auto value = it->get<double>();
+    if ((optional && value == static_cast<int>(ImGuiKey_None)) ||
+        (value >= static_cast<int>(ImGuiKey_NamedKey_BEGIN) && value < static_cast<int>(ImGuiKey_NamedKey_END)))
+      option = static_cast<int>(value);
+  };
+  loadKey("uiKey", uiKey, false);
+  loadKey("reloadShadersKey", reloadShadersKey, true);
+  if (data.contains("fontSize") && data["fontSize"].is_number()) {
+    double scale = data["fontSize"].get<double>();
+    if (scale >= 0.5 && scale <= 4.0) fontSize = static_cast<float>(scale);
+  }
   return true;
 }
 
