@@ -22,7 +22,7 @@
 
 void initMCHooks();
 
-void init() {
+DWORD WINAPI init(LPVOID) {
   std::string brdPath = Global::GetBRDRaomingPath();
   if (!brdPath.empty()) {
     std::error_code ec;
@@ -38,6 +38,7 @@ void init() {
   initMCHooks();
   std::this_thread::sleep_for(std::chrono::seconds(1));
   initImGuiHooks();
+  return 0;
 }
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call,
@@ -46,7 +47,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call,
   case DLL_PROCESS_ATTACH: {
     Global::hModule = hModule;
     DisableThreadLibraryCalls(hModule);
-    CreateThread(nullptr, 0, (LPTHREAD_START_ROUTINE)init, nullptr, 0, nullptr);
+    if (HANDLE thread = CreateThread(nullptr, 0, init, nullptr, 0, nullptr))
+      CloseHandle(thread);
+    else
+      return FALSE;
     break;
   }
   case DLL_THREAD_ATTACH:

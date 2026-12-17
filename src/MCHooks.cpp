@@ -7,6 +7,7 @@
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include "gui/Options.h"
+#include "Global.h"
 #include "api/Logger.h"
 #include "mc/client/dragon/framerenderer/DeferredShadingParameters.h"
 dragon::framerenderer::DeferredShadingParameters *gDeferredParams = nullptr;
@@ -27,6 +28,17 @@ json readJson(const fs::path &p){
  return json::parse(f,nullptr,false,true);
 }
 bool simple(std::string s){return !s.empty() && s!="." && s!=".." && s.find_first_of("/\\:")==std::string::npos;}
+std::string textField(const json& obj, const char* key, const char* fallback=""){
+ auto it=obj.find(key);
+ return it!=obj.end() && it->is_string()?it->get<std::string>():fallback;
+}
+fs::path selectionPath(){
+ wchar_t file[32768]{};
+ DWORD n=GetModuleFileNameW(Global::hModule,file,32768);
+ if(Global::hModule && n && n<32768)
+  return fs::path(file).parent_path()/L"selection.json";
+ return root/L"mods/BetterRenderDragon/selection.json";
+}
 std::atomic<std::shared_ptr<const std::string>> displayName;
 void selectPacks(json list){
  std::string names;
@@ -36,11 +48,13 @@ void selectPacks(json list){
  if(follow)for(auto &g:globals)list.push_back(g);
  for(auto &item:list){
   if(!item.is_object())continue;
-  auto uuid=item.value("pack_id",""); auto sub=item.value("subpack","default");
+  auto uuid=textField(item,"pack_id"); auto sub=textField(item,"subpack","default");
   if(uuid.empty())continue;
-  for(auto &dir:fs::directory_iterator(packs)){
+  std::error_code dirError;
+  for(auto &dir:fs::directory_iterator(packs,dirError)){
+   if(!dir.is_directory(dirError) || dir.is_symlink(dirError))continue;
    auto m=readJson(dir.path()/L"manifest.json");
-   if(!m.is_object() || !m.contains("header") || !m["header"].is_object() || m["header"].value("uuid","")!=uuid)continue;
+   if(!m.is_object() || !m.contains("header") || !m["header"].is_object() || textField(m["header"],"uuid")!=uuid)continue;
    auto add=[&](fs::path folder){
     if(!fs::is_directory(folder))return;
     for(auto &e:fs::directory_iterator(folder)){
@@ -65,12 +79,12 @@ void selectPacks(json list){
     }
    }
    if(materials.size()>before){
-    auto name=m["header"].value("name","");
+    auto name=textField(m["header"],"name","Unnamed pack");
     for(size_t pos=0;(pos=name.find("\xC2\xA7",pos))!=std::string::npos;)name.erase(pos,3);
     if(!names.empty())names+=" + ";
     names+=name;
    }
-   Logger::log("Pack %s (%s) %s",uuid.c_str(),sub.c_str(),m["header"].value("name","").c_str());
+   Logger::log("Pack %s (%s) %s",uuid.c_str(),sub.c_str(),textField(m["header"],"name").c_str());
    break;
   }
  }
@@ -84,8 +98,8 @@ void scan(){
  vanilla=(root/L"data/renderer/materials").lexically_normal();
  users=root/L"Minecraft Bedrock/Users";
  auto packs=users/L"Shared/games/com.mojang/resource_packs";
- auto choice=readJson(root/L"mods/BetterRenderDragon/selection.json");
- std::string mode=choice.is_object()?choice.value("mode","auto"):"auto";
+ auto choice=readJson(selectionPath());
+ std::string mode=textField(choice,"mode","auto");
  if(mode=="off")return;
  follow=mode=="auto";
  json list=json::array();
@@ -127,23 +141,25 @@ void updateWorld(const fs::path &hint={}){
    if(!ec && stamp>latest){latest=stamp;chosen=w.path();}
   }
  }
+ bool matched=false;
  if(!hint.empty() && hint.parent_path().filename()==L"minecraftWorlds"){
   for(auto &u:fs::directory_iterator(users,ec)){
    auto dir=u.path()/L"games/com.mojang/minecraftWorlds"/hint.filename();
    auto t=fs::last_write_time(dir/L"level.dat",ec);
-   if(!ec && dir.filename()!=L".." && dir.filename()!=L"."){
+   if(!ec && dir.filename()!=L".." && dir.filename()!=L"." && fs::equivalent(dir,hint,ec)){
+     matched=true;
     chosen=dir;
     latest=t;
     break;
    }
   }
  }
- if(chosen.empty())return;
+ if(chosen.empty() || (!hint.empty() && !matched))return;
  auto file=chosen/L"world_resource_packs.json";
  auto updated=fs::last_write_time(file,ec);
  if(!ec && updated>latest)latest=updated;
  static ULONGLONG pinnedUntil=0;
- if(!hint.empty() && chosen.filename()==hint.filename())pinnedUntil=GetTickCount64()+5000;
+ if(matched)pinnedUntil=GetTickCount64()+5000;
  if(hint.empty() && GetTickCount64()<pinnedUntil && !selectedWorld.empty())return;
  if(chosen==selectedWorld && selectedTime==latest)return;
  auto list=readJson(file);
